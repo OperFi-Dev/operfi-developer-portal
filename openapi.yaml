@@ -85,6 +85,13 @@ info:
     Both return `404` in production. They are the only endpoints that differ
     between environments.
 
+    ### Sandbox limits for carriers
+
+    Sandbox carriers currently return only `approved` or `dnu` as `status`,
+    so you cannot yet exercise `hold` or `declined` there. The sandbox serves
+    no documents: every document request returns 404. Build the download path
+    against production.
+
     ### What the sandbox does not simulate
 
     Sandbox loads never actually fund. There is no buyout, no wire, no reserve,
@@ -377,6 +384,39 @@ tags:
       When the carrier finishes, the full record of what they entered arrives
       on your event feed as `carrier.onboarded`. It is documented under
       **Events**, because one feed carries every event type.
+
+
+      If OperFi has enabled approval delivery for your account, the full
+      record is held until the broker and OperFi have both approved the
+      carrier, then arrives as `carrier.approved`. You can also read any
+      carrier on the broker's account at any time with
+      `GET /v1/carriers/{usdot}`, and download its documents.
+
+
+      ### Source of insurance
+
+
+      The `insurance` object on a carrier names where it came from in
+      `source`. There are three values, and each means exactly one thing:
+
+
+      - `carrier_provided`: read from the certificate of insurance the carrier
+      uploaded during setup. Nobody at the broker has looked at it yet.
+
+      - `broker_reviewed`: the broker opened the same carrier-provided
+      certificate and approved the carrier with it in front of them.
+
+      - `agent_verified`: the carrier's insurance agent emailed the
+      certificate directly to OperFi, for the carrier named on the request.
+      This is the only value that means the agent sent it. The certificate
+      holder named on a certificate is not verification of anything and is not
+      used to set this value.
+
+
+      When both an agent-sent and a carrier-uploaded certificate exist,
+      `agent_verified` wins. `source` can change over time, for example from
+      `carrier_provided` to `agent_verified` once the agent's email arrives;
+      that change is delivered as `carrier.insurance_updated`.
   - name: Events
     description: >-
       One append-only feed carrying everything OperFi has to tell you after a
@@ -384,7 +424,7 @@ tags:
       an endpoint you host, and there is nothing to register.
 
 
-      Four event types, three families:
+      Seven event types, five families:
 
 
       - `load.settled` and `load.settlement_reversed`: the receivable
@@ -396,6 +436,26 @@ tags:
       onboarding you started with `POST /v1/carriers/invite`, this carries
       their full record: address, phone, the person who completed setup, and
       FMCSA authority.
+
+      - `carrier.approved`: only when approval delivery is enabled for your
+      account. The full carrier record, sent once, after the broker and
+      OperFi have both approved the carrier. Held approvals are re-checked
+      hourly, so a held approval can arrive about 70 minutes after the last
+      gate passes.
+
+      - `carrier.insurance_updated`: a carrier you already hold has new
+      insurance, or its insurance `source` changed.
+
+      - `carrier.status_changed`: a carrier you already hold changed
+      relationship status (`approved`, `hold`, `declined` or `dnu`).
+
+      The three `carrier.approved`, `carrier.insurance_updated` and
+      `carrier.status_changed` events nest their data under a `carrier` key,
+      like `carrier.onboarded`. In `carrier.status_changed`, `changed_at` is a
+      date (`YYYY-MM-DD`); the full timestamp is the event's own
+      `occurred_at`. Updates arrive for carriers you received a
+      `carrier.approved` for, and for carriers you have read with
+      `GET /v1/carriers/{usdot}`.
 
 
       One cursor, one loop. Implement the poll once and every type above
@@ -649,6 +709,10 @@ paths:
         `carrier_id`, MC, and USDOT. Tag a load's `carrier_id` (or send
         `carrier_mc` / `carrier_usdot`) so it lands already resolved. The `dnu`
         flag marks a do-not-use carrier.
+
+        This list returns five fields per carrier and nothing else. The payee,
+        payment terms, insurance and documents come from
+        `GET /v1/carriers/{usdot}`.
       parameters:
         - $ref: '#/components/parameters/ClientRef'
         - $ref: '#/components/parameters/Limit'
@@ -697,7 +761,8 @@ paths:
         fields OperFi does not have are omitted rather than sent empty, and
         this event is the only delivery of the extended fields, so persist
         what you need when it arrives. `GET /v1/carriers` returns the base
-        fields only.
+        fields only; `GET /v1/carriers/{usdot}` returns the carrier's payee,
+        payment terms, insurance and documents.
 
         ### You do not send the broker, and you cannot
 
@@ -774,6 +839,188 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /carriers/{usdot}:
+    get:
+      tags: [Carrier onboarding]
+      summary: Read one carrier in full
+      operationId: getCarrier
+      description: |
+        Returns the full record of one carrier on the broker's account, by
+        USDOT: identity, the payee the broker pays, payment terms, insurance
+        and downloadable documents. Unlike `GET /v1/carriers`, which returns
+        five fields per carrier, this is the endpoint to read when you need to
+        set a carrier up in your own system.
+
+        There is no approval gate on this read. Any carrier on the account
+        answers, and `status` and `dnu` carry the truth. Do not treat a
+        successful read as permission to pay or dispatch: act on
+        `status: approved`.
+
+        ### Payee
+
+        `payee` is who the broker pays. For a factored carrier that is the
+        factoring company, with `factoring_company: true`, and your system
+        must not put the carrier's own address on the payment. For a carrier
+        paid directly it is the carrier. `payment_terms` is this broker's
+        terms for the carrier. The payee carries no account number and no
+        routing number. Banking details are never sent to partners.
+
+        ### Documents
+
+        `documents` lists the carrier's certificate of insurance, carrier
+        agreement, onboarding packet and payment document (the notice of
+        assignment or letter of release that tells you who to pay). Banking
+        documents are never listed. Each `url` is a download link on this API:
+        fetch it with the same API key and `OperFi-Client-Ref`. These are
+        download links, not a stable file format: the format may change, so
+        read `content_type` rather than assuming one, and tell OperFi if you
+        need another format.
+
+        ### Your event feed afterwards
+
+        Reading a carrier here starts updates for it. From then on you receive
+        `carrier.status_changed` and `carrier.insurance_updated` events for
+        that carrier. The read itself emits no event.
+
+        ### Source of insurance
+
+        `insurance.source` is `carrier_provided` (read from the certificate
+        the carrier uploaded), `broker_reviewed` (the broker opened and
+        approved with that certificate) or `agent_verified` (the carrier's
+        insurance agent emailed the certificate directly to OperFi, for the
+        carrier named on the request). `insurance` is omitted when OperFi has
+        no readable certificate.
+
+        ### Availability
+
+        Returns `404 not_found` when carrier approval delivery is not enabled
+        for your account. The check runs after authentication.
+      parameters:
+        - $ref: '#/components/parameters/ClientRef'
+        - $ref: '#/components/parameters/Usdot'
+      responses:
+        '200':
+          description: The carrier.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerCarrier'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenClientRef'
+        '404':
+          description: >-
+            `carrier_not_found` (no carrier with that USDOT is on this
+            account), or `not_found` (approval delivery is not enabled for
+            your account).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            `multiple_carriers`. More than one carrier on this account has that
+            USDOT. `error.carrier_ids` lists them. Contact OperFi to resolve
+            the duplicate; OperFi never guesses between two.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          description: >-
+            `upstream_unavailable`. The carrier data could not be read right
+            now. Safe to retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /carriers/{usdot}/documents/{doc_id}:
+    get:
+      tags: [Carrier onboarding]
+      summary: Download a carrier document
+      operationId: getCarrierDocument
+      description: |
+        Streams one document listed in the `documents` array of
+        `GET /v1/carriers/{usdot}`. Use the `url` from that array as is.
+        Send the same API key and `OperFi-Client-Ref`.
+
+        The response body is the file itself, with `Content-Type` set to the
+        file's type and `Content-Disposition: attachment`. It is a download
+        link: the format may change, so read the `Content-Type` header, and
+        tell OperFi if you need another format.
+
+        Only allow-listed documents can be fetched (certificate of insurance,
+        carrier agreement, onboarding packet, and the notice of assignment or
+        letter of release). Anything else, including an id that belongs to
+        another carrier or another account, returns the same
+        `document_not_found` response, so a response never confirms that a
+        file exists.
+
+        The sandbox serves no documents. Every document request there
+        returns 404.
+      parameters:
+        - $ref: '#/components/parameters/ClientRef'
+        - $ref: '#/components/parameters/Usdot'
+        - name: doc_id
+          in: path
+          required: true
+          description: The `id` of an entry in the carrier's `documents` array.
+          schema:
+            type: string
+            example: "doc_8f2c1a"
+      responses:
+        '200':
+          description: The file.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+                example: 'attachment; filename="certificate-of-insurance.pdf"'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenClientRef'
+        '404':
+          description: >-
+            `document_not_found` (also returned when the carrier is not on this
+            account), or `not_found` (approval delivery is not enabled for your
+            account).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            `multiple_carriers`. More than one carrier on this account has that
+            USDOT.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          description: >-
+            `upstream_unavailable`. The listing or the file could not be
+            fetched right now. Safe to retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /events:
     get:
       tags: [Events]
@@ -794,7 +1041,7 @@ paths:
         **Scope.** One broker per request, exactly like `/v1/customers` and
         `/v1/carriers`. In Platform mode, poll once per client ref.
 
-        **Branch on `type`.** There are four, and more may be added. Ignore
+        **Branch on `type`.** There are seven, and more may be added. Ignore
         a `type` you do not recognise rather than failing the batch; your
         cursor must still advance past it.
 
@@ -1106,6 +1353,14 @@ components:
       schema:
         type: string
         example: "ACME-LOGISTICS-001"
+    Usdot:
+      name: usdot
+      in: path
+      required: true
+      description: The carrier's USDOT number, digits only.
+      schema:
+        type: string
+        example: "1234567"
     LoadRef:
       name: ref
       in: path
@@ -1603,6 +1858,9 @@ components:
               - $ref: '#/components/schemas/SettlementEvent'
               - $ref: '#/components/schemas/CarrierPaidEvent'
               - $ref: '#/components/schemas/CarrierOnboardedEvent'
+              - $ref: '#/components/schemas/CarrierApprovedEvent'
+              - $ref: '#/components/schemas/CarrierInsuranceUpdatedEvent'
+              - $ref: '#/components/schemas/CarrierStatusChangedEvent'
             discriminator:
               propertyName: type
         next_cursor:
@@ -1843,6 +2101,340 @@ components:
           description: When OperFi appended this event to your feed.
           example: "2026-09-20T17:41:02Z"
 
+    PartnerCarrier:
+      type: object
+      required: [carrier_id, name, mc, usdot, dnu, payee, documents]
+      description: >-
+        One carrier in full. The same object is the `carrier` of a
+        `carrier.approved` event and the body of `GET /v1/carriers/{usdot}`.
+        Fields OperFi does not have are omitted, never sent empty, except the
+        base fields `name`, `mc` and `usdot`, which are always present.
+
+
+        `status` is present on `GET /v1/carriers/{usdot}` and on the
+        `carrier.status_changed` event. It is not on `carrier.approved`, which
+        is by definition an approval.
+
+
+        Beyond the fields below, a carrier whose setup you started with
+        `POST /v1/carriers/invite` also carries what it entered on the setup
+        form, with the same fields and rules as `OnboardedCarrier`: `address`,
+        `phone`, `email`, `remittance_email`, `insurance_email`, `contact`,
+        `fleet` and `authority`. A carrier you did not invite carries none of
+        them. No account number or routing number is ever sent.
+      properties:
+        carrier_id:
+          type: string
+          description: The OperFi carrier id. Use it to tag loads.
+          example: "3000000000012345"
+        name:
+          type: string
+          example: "Example Freight LLC"
+        mc:
+          type: string
+          example: "654321"
+        usdot:
+          type: string
+          example: "1234567"
+        dnu:
+          type: boolean
+          description: True when the carrier is do-not-use for this broker.
+          example: false
+        status:
+          type: string
+          enum: [approved, hold, declined, dnu]
+          description: >-
+            The relationship as OperFi and the broker have it. `approved` means
+            the broker and OperFi have both approved the carrier. `hold` is
+            everything not yet approved or declined, including a carrier whose
+            payment details are being changed: do not treat `hold` as
+            approved. The sandbox returns `approved` or `dnu` only.
+          example: approved
+        payee:
+          $ref: '#/components/schemas/Payee'
+        insurance:
+          $ref: '#/components/schemas/Insurance'
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/CarrierDocument'
+
+    Payee:
+      type: object
+      required: [factoring_company]
+      description: >-
+        Who the broker pays for this carrier. Carries no account number and no
+        routing number. Fields OperFi does not have are omitted.
+      properties:
+        name:
+          type: string
+          description: >-
+            The factoring company's name when `factoring_company` is true,
+            otherwise the carrier's. Absent when the carrier is factored and
+            OperFi has no record of the factoring company.
+          example: "Example Capital Funding"
+        address:
+          type: object
+          properties:
+            street: { type: string, example: "100 Example Way" }
+            city: { type: string, example: "Phoenix" }
+            state: { type: string, example: "AZ" }
+            postal_code: { type: string, example: "85001" }
+        email:
+          type: string
+          example: "remit@example-capital.test"
+        phone:
+          type: string
+          description: Bare 10 digits.
+          example: "6025550100"
+        factoring_company:
+          type: boolean
+          description: >-
+            True when this carrier is factored and the payee is its factoring
+            company. Do not put the carrier's own address on the payment.
+          example: true
+        payment_terms:
+          type: string
+          description: This broker's payment terms for the carrier.
+          example: "Net 30"
+
+    Insurance:
+      type: object
+      required: [source, lines]
+      description: >-
+        The carrier's insurance as OperFi holds it. Omitted from the carrier
+        when OperFi has no readable certificate.
+      properties:
+        source:
+          type: string
+          enum: [carrier_provided, broker_reviewed, agent_verified]
+          description: >-
+            Where this came from. `carrier_provided`: read from the certificate
+            the carrier uploaded. `broker_reviewed`: the broker opened and
+            approved with that certificate. `agent_verified`: the carrier's
+            insurance agent emailed the certificate directly to OperFi, for the
+            carrier named on the request. An agent-sent certificate takes
+            precedence over a carrier-uploaded one.
+          example: carrier_provided
+        as_of:
+          type: string
+          nullable: true
+          description: >-
+            The date (`YYYY-MM-DD`) the certificate was read or, for
+            `agent_verified`, received.
+          example: "2026-12-01"
+        reefer_breakdown:
+          type: boolean
+          nullable: true
+          description: >-
+            Whether the certificate mentions reefer breakdown coverage. Null
+            when it could not be determined.
+          example: false
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/InsuranceLine'
+
+    InsuranceLine:
+      type: object
+      description: One coverage on the certificate.
+      properties:
+        type:
+          type: string
+          enum: [auto_liability, cargo, general_liability, workers_comp]
+          example: cargo
+        insurer:
+          type: string
+          nullable: true
+          example: "Example Insurance Co"
+        policy_number:
+          type: string
+          nullable: true
+          example: "POL-0001234"
+        effective_date:
+          type: string
+          nullable: true
+          example: "2026-01-01"
+        expiration_date:
+          type: string
+          nullable: true
+          example: "2027-01-01"
+        amount:
+          type: string
+          description: The coverage limit as read from the certificate.
+          nullable: true
+          example: "100000"
+        deductible:
+          type: string
+          description: The deductible as read from the certificate.
+          nullable: true
+          example: "2500"
+        status:
+          type: string
+          enum: [active, expired, unknown]
+          description: >-
+            Computed from `expiration_date` on the day OperFi read it.
+            `unknown` when there is no readable expiration date.
+          example: active
+        agency_phone:
+          type: string
+          nullable: true
+          description: The insurance agency's phone number, when the certificate shows one.
+          example: "6025550111"
+
+    CarrierDocument:
+      type: object
+      required: [id, type, filename, content_type, url]
+      description: >-
+        A document OperFi can hand to a partner. Banking documents are never
+        listed. `url` is a download link on this API (see
+        `GET /v1/carriers/{usdot}/documents/{doc_id}`), not a stable file
+        location. The format may change; tell OperFi if you need another.
+      properties:
+        id:
+          type: string
+          example: "doc_8f2c1a"
+        type:
+          type: string
+          enum: [coi, carrier_agreement, onboarding_packet, payment_document]
+          description: >-
+            `payment_document` is the notice of assignment or letter of
+            release only.
+          example: coi
+        filename:
+          type: string
+          example: "certificate-of-insurance.pdf"
+        content_type:
+          type: string
+          example: "application/pdf"
+        url:
+          type: string
+          example: "https://operfi-broker-api.onrender.com/v1/carriers/1234567/documents/doc_8f2c1a"
+        uploaded_at:
+          type: string
+          description: Date (`YYYY-MM-DD`). Omitted when unknown.
+          example: "2026-12-01"
+
+    CarrierApprovedEvent:
+      type: object
+      required: [seq, type, carrier, occurred_at, recorded_at]
+      description: >-
+        Only sent when approval delivery is enabled for your account, for a
+        carrier whose setup you started. Sent once per carrier, after the
+        broker and OperFi have both approved it. Approvals that are held for
+        any reason are re-checked hourly, so a held approval can arrive about
+        70 minutes after the last gate passes. After this, changes arrive as
+        `carrier.status_changed` and `carrier.insurance_updated`.
+      properties:
+        seq:
+          type: integer
+          format: int64
+          example: 4501
+        type:
+          type: string
+          enum: [carrier.approved]
+          example: carrier.approved
+        carrier:
+          $ref: '#/components/schemas/PartnerCarrier'
+        occurred_at:
+          type: string
+          format: date-time
+          description: Full timestamp (UTC) of the approval delivery.
+          example: "2026-12-14T16:20:00Z"
+        recorded_at:
+          type: string
+          format: date-time
+          example: "2026-12-14T16:20:00Z"
+
+    CarrierInsuranceUpdatedEvent:
+      type: object
+      required: [seq, type, carrier, occurred_at, recorded_at]
+      description: >-
+        A carrier you already hold has new insurance, or its insurance
+        `source` changed (for example from `carrier_provided` to
+        `agent_verified`). `carrier` holds the new `insurance` and the current
+        `documents` only. Nothing else about the carrier is repeated; read
+        `GET /v1/carriers/{usdot}` for the rest.
+      properties:
+        seq:
+          type: integer
+          format: int64
+          example: 4530
+        type:
+          type: string
+          enum: [carrier.insurance_updated]
+          example: carrier.insurance_updated
+        carrier:
+          type: object
+          required: [usdot, carrier_id, insurance, documents]
+          properties:
+            usdot:
+              type: string
+              example: "1234567"
+            carrier_id:
+              type: string
+              example: "3000000000012345"
+            insurance:
+              $ref: '#/components/schemas/Insurance'
+            documents:
+              type: array
+              items:
+                $ref: '#/components/schemas/CarrierDocument'
+        occurred_at:
+          type: string
+          format: date-time
+          example: "2026-12-20T09:05:00Z"
+        recorded_at:
+          type: string
+          format: date-time
+          example: "2026-12-20T09:05:00Z"
+
+    CarrierStatusChangedEvent:
+      type: object
+      required: [seq, type, carrier, occurred_at, recorded_at]
+      description: >-
+        A carrier you already hold changed relationship status. A carrier
+        moving to `hold`, `declined` or `dnu` means stop using it; do not wait
+        for a second signal.
+      properties:
+        seq:
+          type: integer
+          format: int64
+          example: 4544
+        type:
+          type: string
+          enum: [carrier.status_changed]
+          example: carrier.status_changed
+        carrier:
+          type: object
+          required: [usdot, carrier_id, status, changed_at]
+          properties:
+            usdot:
+              type: string
+              example: "1234567"
+            carrier_id:
+              type: string
+              example: "3000000000012345"
+            status:
+              type: string
+              enum: [approved, hold, declined, dnu]
+              example: hold
+            changed_at:
+              type: string
+              description: >-
+                A date (`YYYY-MM-DD`), not a timestamp. The full timestamp is
+                the event's `occurred_at`.
+              example: "2026-12-21"
+        occurred_at:
+          type: string
+          format: date-time
+          description: Full timestamp (UTC).
+          example: "2026-12-21T14:30:00Z"
+        recorded_at:
+          type: string
+          format: date-time
+          example: "2026-12-21T14:30:00Z"
+
     CarrierInviteRequest:
       type: object
       required: [carrier_usdot]
@@ -1989,6 +2581,10 @@ components:
                 - duplicate_load_ref
                 - load_not_found
                 - not_found
+                - carrier_not_found
+                - document_not_found
+                - multiple_carriers
+                - upstream_unavailable
                 - method_not_allowed
                 - load_already_submitted
                 - unsupported_document_type
@@ -2007,3 +2603,8 @@ components:
               type: string
               description: Echo this when contacting OperFi support.
               example: req_01HZ8XK2P3
+            carrier_ids:
+              type: array
+              description: Present on `multiple_carriers` only. The OperFi ids sharing the USDOT.
+              items:
+                type: string
