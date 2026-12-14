@@ -759,10 +759,11 @@ paths:
         The exact shape is the `OnboardedCarrier` schema, documented with the
         feed under **Events**. Two things to know before you build against it:
         fields OperFi does not have are omitted rather than sent empty, and
-        this event is the only delivery of the extended fields, so persist
-        what you need when it arrives. `GET /v1/carriers` returns the base
-        fields only; `GET /v1/carriers/{usdot}` returns the carrier's payee,
-        payment terms, insurance and documents.
+        the event is the delivery of the extended fields, so persist what you
+        need when it arrives. `GET /v1/carriers` returns the base fields only;
+        `GET /v1/carriers/{usdot}` returns the carrier's payee, payment terms,
+        insurance and documents, and the extended fields too when the carrier
+        came through an OperFi setup invite for this broker.
 
         ### You do not send the broker, and you cannot
 
@@ -1084,9 +1085,10 @@ paths:
           /v1/carriers` remains the source of truth for both, and for the
           carrier's current state generally.
 
-          🚨 **This event is the only delivery of the extended fields.** They
-          are not on `GET /v1/carriers`. If you miss the event you cannot
-          re-fetch them, so persist what you need when it arrives.
+          🚨 **Persist the extended fields when the event arrives.** They are
+          not on `GET /v1/carriers`. If you miss the event, read
+          `GET /v1/carriers/{usdot}`, which returns them for a carrier that
+          came through an OperFi setup invite for this broker.
 
         You get `carrier.onboarded` for any broker on your roster, whether or
         not the setup started from your own `POST /v1/carriers/invite` call.
@@ -2120,8 +2122,9 @@ components:
         `POST /v1/carriers/invite` also carries what it entered on the setup
         form, with the same fields and rules as `OnboardedCarrier`: `address`,
         `phone`, `email`, `remittance_email`, `insurance_email`, `contact`,
-        `fleet` and `authority`. A carrier you did not invite carries none of
-        them. No account number or routing number is ever sent.
+        `fleet` and `authority`. They appear when the carrier came through an
+        OperFi setup invite for this broker, whichever integration sent the
+        invite. A carrier set up any other way carries none of them. No account number or routing number is ever sent.
       properties:
         carrier_id:
           type: string
@@ -2164,7 +2167,9 @@ components:
       required: [factoring_company]
       description: >-
         Who the broker pays for this carrier. Carries no account number and no
-        routing number. Fields OperFi does not have are omitted.
+        routing number. Fields OperFi does not have are omitted: for a factored
+        carrier whose factoring company OperFi has no record of, `name` and
+        `address` are absent and `factoring_company` is true.
       properties:
         name:
           type: string
@@ -2260,15 +2265,15 @@ components:
           nullable: true
           example: "2027-01-01"
         amount:
-          type: string
-          description: The coverage limit as read from the certificate.
+          type: number
+          description: The coverage limit in dollars as read from the certificate.
           nullable: true
-          example: "100000"
+          example: 100000
         deductible:
-          type: string
-          description: The deductible as read from the certificate.
+          type: number
+          description: The deductible in dollars as read from the certificate.
           nullable: true
-          example: "2500"
+          example: 2500
         status:
           type: string
           enum: [active, expired, unknown]
@@ -2323,7 +2328,10 @@ components:
         carrier whose setup you started. Sent once per carrier, after the
         broker and OperFi have both approved it. Approvals that are held for
         any reason are re-checked hourly, so a held approval can arrive about
-        70 minutes after the last gate passes. After this, changes arrive as
+        70 minutes after the last gate passes. A carrier that is still not
+        approved 60 days after the carrier submitted setup is dropped from approval
+        delivery: no `carrier.approved` is sent for it. Read it with
+        `GET /v1/carriers/{usdot}` if it is approved later. After this, changes arrive as
         `carrier.status_changed` and `carrier.insurance_updated`.
       properties:
         seq:
