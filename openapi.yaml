@@ -762,8 +762,9 @@ paths:
         the event is the delivery of the extended fields, so persist what you
         need when it arrives. `GET /v1/carriers` returns the base fields only;
         `GET /v1/carriers/{usdot}` returns the carrier's payee, payment terms,
-        insurance and documents, and the extended fields too when the carrier
-        came through an OperFi setup invite for this broker.
+        insurance and documents, the carrier's own address, phone, email and
+        contact, and the rest of the extended fields when the carrier came
+        through an OperFi setup invite for this broker.
 
         ### You do not send the broker, and you cannot
 
@@ -856,6 +857,25 @@ paths:
         answers, and `status` and `dnu` carry the truth. Do not treat a
         successful read as permission to pay or dispatch: act on
         `status: approved`.
+
+        ### Address, phone, email and contact
+
+        Every carrier carries its own `address`, `phone`, `email` and
+        `contact` when OperFi has them, omitted (never sent empty) when not:
+
+        - A carrier that came through an OperFi setup invite for this broker
+          carries what it entered on the setup form, with the same fields and
+          rules as `OnboardedCarrier`: `contact` is the person who completed
+          setup (`first_name`, `last_name`, `title`, `phone`, `email`), plus
+          `remittance_email`, `insurance_email`, `fleet` and `authority`.
+        - Any other carrier (for example, one already on the broker's roster
+          before your integration) carries them from OperFi's carrier record.
+          Here `contact` is the carrier rep on file, with `first_name` and
+          `last_name` only (a one-word name sends `first_name` alone), and is
+          omitted when OperFi has no rep for the carrier.
+
+        These are the carrier's own details. For the address to put on a
+        payment, use `payee`.
 
         ### Payee
 
