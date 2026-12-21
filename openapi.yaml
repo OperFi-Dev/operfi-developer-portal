@@ -169,7 +169,7 @@ info:
     curl -X POST "$OPERFI_BASE/loads/4200000000001/documents"       -H "Authorization: Bearer $OPERFI_KEY"       -H "OperFi-Client-Ref: $OPERFI_CLIENT"       -F "document_type=rate_confirmation"       -F "files=@ratecon.pdf"
     ```
     ```json
-    { "operfi_load_ref": "4200000000001", "document_type": "rate_confirmation", "uploaded": 1 }
+    { "operfi_load_ref": "4200000000001", "document_type": "rate_confirmation", "uploaded": 1, "skipped": 0, "failed": 0 }
     ```
 
     **4. Poll the load.** This returns integration status only, never funding
@@ -1743,6 +1743,18 @@ components:
           type: integer
           description: Number of files stored.
           example: 2
+        skipped:
+          type: integer
+          description: >-
+            Number of files not stored because that side of the load already
+            holds the same file (matched by content, not by name), or because
+            the same file appears twice in this request. Re-sending a load's
+            documents is therefore safe: only new files are added. A file the
+            broker has since removed from the load is accepted again. When
+            every file is skipped the response is still 200, with `uploaded`
+            0. Upload documents once, or when a document changes; do not rely
+            on this to resend everything on every sync.
+          example: 0
         failed:
           type: integer
           description: >-
@@ -2124,7 +2136,20 @@ components:
         `phone`, `email`, `remittance_email`, `insurance_email`, `contact`,
         `fleet` and `authority`. They appear when the carrier came through an
         OperFi setup invite for this broker, whichever integration sent the
-        invite. A carrier set up any other way carries none of them. No account number or routing number is ever sent.
+        invite.
+
+
+        A carrier set up any other way (for example, one already on the
+        broker's roster before your integration) carries the carrier's own
+        `address`, `phone`, `email` and `contact` from OperFi's carrier
+        record on `GET /v1/carriers/{usdot}`. Here `contact` is the carrier
+        rep on file, with `first_name` and `last_name` only (a one-word name
+        sends `first_name` alone), and is omitted when OperFi has no rep for
+        the carrier. Where a setup-form value exists, it wins. The
+        `carrier.approved` event for such a carrier may carry `email` alone:
+        read `GET /v1/carriers/{usdot}` for the rest. `remittance_email`,
+        `insurance_email`, `fleet` and `authority` come only from a setup
+        invite. No account number or routing number is ever sent.
       properties:
         carrier_id:
           type: string
