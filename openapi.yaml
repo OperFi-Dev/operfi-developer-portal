@@ -486,14 +486,35 @@ paths:
         draft. Stop sending a load once you have seen it reach `submitted`, and
         do not blind-replay historical loads.
 
+        ### Resending after the broker resolves a warning
+
+        A load that comes back `needs_attention` is already in OperFi as a
+        draft, and the broker can fix its customer or carrier in the OperFi
+        portal. A resend does not undo that fix:
+
+        - If you name the **same** customer (or carrier) as on your last send
+          of that `source_load_ref`, and it still does not match, the draft
+          keeps the customer (or carrier) the broker set. The response then
+          leaves out that warning, so your queue can clear the load.
+        - If you name a **different** customer (or carrier) and it does not
+          match, the draft clears it and you get the warning, so the broker
+          looks again. A load never keeps a party you have since replaced.
+        - A value that matches always replaces what the draft held.
+
+        The warnings on a create or resend describe what you sent.
+        `GET /v1/loads/{ref}` describes the load as it stands in OperFi, so poll
+        it for loads you are holding rather than resending to find out.
+
         ### Reporting a load as it moves
 
         Send the load again with the same `source_load_ref` and a new
         `load_status`. While the load is still a draft you get `duplicate` and
-        the whole draft is refreshed. Once the broker has submitted it you get
+        the draft is refreshed, keeping a customer or carrier the broker fixed
+        as described above. Once the broker has submitted it you get
         `status_updated`, and **only** the load status changes -- rates,
         customer, carrier and documents are left exactly as the broker
-        submitted them. That is the one exception to the paragraph above.
+        submitted them. That is the one exception to the idempotency rule
+        above.
 
         A `load_status` is what you assert about the freight. We record it and
         the moment you sent it; we do not verify it and we make no claim of our
