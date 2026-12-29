@@ -92,6 +92,10 @@ info:
     no documents: every document request returns 404. Build the download path
     against production.
 
+    A setup link minted on the sandbox (`POST /v1/carriers/invite`) opens a
+    sandbox test page instead of the carrier setup form. See **Carrier links
+    in the sandbox** under that endpoint.
+
     ### What the sandbox does not simulate
 
     Sandbox loads never actually fund. There is no buyout, no wire, no reserve,
@@ -811,6 +815,29 @@ paths:
         - `pay` (default): banking and payment details. The common case, for a
           carrier your broker has already agreed to haul with.
         - `full`: the complete carrier packet, including the agreement.
+
+        ### Carrier links in the sandbox
+
+        The sandbox cannot run the real setup form, because the form verifies
+        the carrier with FMCSA and sends a one-time code. A link minted on the
+        sandbox opens a test page with one button, **Complete setup as a test
+        carrier**. Clicking it does what a carrier finishing setup does in
+        production:
+
+        - the carrier is added to your sandbox account, so it appears on
+          `GET /v1/carriers` and `GET /v1/carriers/{usdot}`;
+        - `carrier.onboarded` lands on `/v1/events`, built by the same code
+          production uses, with the full record for the partner that minted
+          the link;
+        - if your key holds the full record until the broker approves the
+          carrier, `carrier.approved` follows right away. The sandbox has no
+          broker, so it approves at once.
+
+        The carrier's details are test data. If the link was minted without a
+        `usdot`, the page asks for one. A link can be completed more than
+        once. An identical repeat adds no second `carrier.onboarded`, so call
+        `POST /v1/sandbox/reset` between runs, which also removes the test
+        carriers.
 
         ### Enablement
 
